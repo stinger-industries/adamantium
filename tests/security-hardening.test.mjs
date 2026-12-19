@@ -48,15 +48,18 @@ async function bootServer({write=true}={}){
   child.stdout.on('data',b=>{if(String(b).includes('Adamantium:')){clearTimeout(timer);resolve();}});
  });
  for(let i=0;i<120;i++){if((await (await fetch(base+'/api/status')).json()).phase==='ready')break;await sleep(100);}
+ const ownerHeaders={'X-Adamantium-Session':fsSync.readFileSync(path.join(dataDir,'owner-session.token'),'utf8').trim()};
  const stop=async()=>{if(child.exitCode===null){const ended=once(child,'exit');child.kill();await ended;}await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});};
  const mint=(actor,scope)=>{const out=path.join(root,'tok-'+actor+'.token');const r=spawnSync(process.execPath,[cliScript,'door','mint',actor,'--scope',scope,'--out',out],{env:{...process.env,ADAMANTIUM_DATA_DIR:dataDir},encoding:'utf8',windowsHide:true});assert.equal(r.status,0,r.stderr);return fsSync.readFileSync(out,'utf8').trim();};
- return {root,vault,dataDir,base,stop,mint};
+ return {root,vault,dataDir,base,ownerHeaders,stop,mint};
 }
 
 test('A01 + A03: GET obsidian-import is strictly read-only; POST requires same-origin Origin; state-changing routes reject missing/foreign Origin',async t=>{
  const s=await bootServer({write:true});t.after(s.stop);
+ // Unauthenticated request is refused (401)
+ assert.equal((await fetch(s.base+'/api/workspace/obsidian-import')).status,401);
  // GET obsidian-import must NOT write Adamantium-settings.json or Adamantium-bookmarks.json
- const preview=await fetch(s.base+'/api/workspace/obsidian-import');
+ const preview=await fetch(s.base+'/api/workspace/obsidian-import',{headers:s.ownerHeaders});
  assert.equal(preview.status,200);
  const previewJson=await preview.json();
  assert.equal(previewJson.hasObsidian,true);
@@ -65,15 +68,15 @@ test('A01 + A03: GET obsidian-import is strictly read-only; POST requires same-o
  assert.equal(fsSync.existsSync(path.join(s.vault,'Adamantium-bookmarks.json')),false,'GET must not write bookmarks');
 
  // POST without Origin or with foreign Origin is refused (403)
- const noOrigin=await fetch(s.base+'/api/workspace/obsidian-import',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+ const noOrigin=await fetch(s.base+'/api/workspace/obsidian-import',{method:'POST',headers:{'Content-Type':'application/json',...s.ownerHeaders},body:'{}'});
  assert.equal(noOrigin.status,403);
- const foreignOrigin=await fetch(s.base+'/api/workspace/obsidian-import',{method:'POST',headers:{Origin:'https://evil.example','Content-Type':'application/json'},body:'{}'});
+ const foreignOrigin=await fetch(s.base+'/api/workspace/obsidian-import',{method:'POST',headers:{Origin:'https://evil.example','Content-Type':'application/json',...s.ownerHeaders},body:'{}'});
  assert.equal(foreignOrigin.status,403);
- const noOriginSave=await fetch(s.base+'/api/workspace/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:'Home.md',body:'x',expectedHash:null})});
+ const noOriginSave=await fetch(s.base+'/api/workspace/save',{method:'POST',headers:{'Content-Type':'application/json',...s.ownerHeaders},body:JSON.stringify({path:'Home.md',body:'x',expectedHash:null})});
  assert.equal(noOriginSave.status,403);
 
  // POST with same-origin Origin succeeds and writes atomically
- const applied=await fetch(s.base+'/api/workspace/obsidian-import',{method:'POST',headers:{Origin:s.base,'Content-Type':'application/json'},body:'{}'});
+ const applied=await fetch(s.base+'/api/workspace/obsidian-import',{method:'POST',headers:{Origin:s.base,'Content-Type':'application/json',...s.ownerHeaders},body:'{}'});
  assert.equal(applied.status,200);
  const appliedJson=await applied.json();
  assert.deepEqual(appliedJson.written,['Adamantium-settings.json','Adamantium-bookmarks.json']);
@@ -87,15 +90,15 @@ test('A02: unified read policy blocks hidden paths, excluded folders, unapproved
  const reader=s.mint('policy-reader','read');
 
  // UI /api/workspace/file checks
- assert.equal((await fetch(s.base+'/api/workspace/file?path=.obsidian/app.json')).status,403,'hidden path refused on UI');
- assert.equal((await fetch(s.base+'/api/workspace/file?path=Private/Secret.md')).status,403,'excluded folder refused on UI');
- assert.equal((await fetch(s.base+'/api/workspace/file?path=secrets.env')).status,403,'unsupported extension refused on UI');
- assert.equal((await fetch(s.base+'/api/workspace/file?path=Huge.md')).status,413,'oversized file refused before read on UI');
- assert.equal((await fetch(s.base+'/api/workspace/file?path=Home.md')).status,200,'allowed note readable on UI');
+ assert.equal((await fetch(s.base+'/api/workspace/file?path=.obsidian/app.json',{headers:s.ownerHeaders})).status,403,'hidden path refused on UI');
+ assert.equal((await fetch(s.base+'/api/workspace/file?path=Private/Secret.md',{headers:s.ownerHeaders})).status,403,'excluded folder refused on UI');
+ assert.equal((await fetch(s.base+'/api/workspace/file?path=secrets.env',{headers:s.ownerHeaders})).status,403,'unsupported extension refused on UI');
+ assert.equal((await fetch(s.base+'/api/workspace/file?path=Huge.md',{headers:s.ownerHeaders})).status,413,'oversized file refused before read on UI');
+ assert.equal((await fetch(s.base+'/api/workspace/file?path=Home.md',{headers:s.ownerHeaders})).status,200,'allowed note readable on UI');
 
  // UI /api/workspace/base rejects non-.base files
- assert.equal((await fetch(s.base+'/api/workspace/base?file=Home.md')).status,403,'base route requires .base extension');
- assert.equal((await fetch(s.base+'/api/workspace/base?file=.obsidian/app.json')).status,403,'base route refuses hidden');
+ assert.equal((await fetch(s.base+'/api/workspace/base?file=Home.md',{headers:s.ownerHeaders})).status,403,'base route requires .base extension');
+ assert.equal((await fetch(s.base+'/api/workspace/base?file=.obsidian/app.json',{headers:s.ownerHeaders})).status,403,'base route refuses hidden');
 
  // Door GET /note enforces the exact same policy
  const doorGet=p=>fetch(s.base+DOOR_BASE+'/note?path='+encodeURIComponent(p),{headers:{Authorization:'Bearer '+reader}});
@@ -164,7 +167,7 @@ test('A05 + A22: SSRF guard blocks private/reserved IPs, DNS rebinding to privat
  await assert.rejects(aiLive.attach({schema:'adamantium.ai/v1',name:'Huge',model:'m',endpoint:`http://127.0.0.1:${hugeSrv.address().port}/v1`,allowLocal:true}),/413|limit|provider/i);
 });
 
-test('A06: generic write token cannot write OWNER-DECISION or Director-Log via /note, /decision, or /results',async t=>{
+test('A06: generic write token cannot write decision records, log folder, scan code, or attach model endpoints',async t=>{
  const s=await bootServer({write:true});t.after(s.stop);
  const writer=s.mint('generic-writer','write');
  const decisionTok=s.mint('decider-1','decision');
@@ -172,8 +175,10 @@ test('A06: generic write token cannot write OWNER-DECISION or Director-Log via /
 
  assert.equal((await call(writer,'/decision',{text:'Unauthorized',topic:'Test',date:'2026-10-21'})).status,403);
  assert.equal((await call(writer,'/results',{seat:'SPOOF',body:'# Spoof',date:'2026-10-21'})).status,403);
- assert.equal((await call(writer,'/note',{path:'Director-Log/2026-10-21/OWNER-DECISION-X.md',body:'# Spoof',expectedHash:null})).status,403);
- assert.equal((await call(writer,'/note',{path:'OWNER-DECISION-DIRECT.md',body:'# Spoof',expectedHash:null})).status,403);
+ assert.equal((await call(writer,'/code/scan',{directory:s.vault})).status,403);
+ assert.equal((await call(writer,'/model/attach',{profile:{schema:'adamantium.ai/v1',name:'X',model:'m',endpoint:'https://api.example/v1'},key:'k'})).status,403);
+ assert.equal((await call(writer,'/note',{path:'Logs/2026-10-21/DECISION-X.md',body:'# Spoof',expectedHash:null})).status,403);
+ assert.equal((await call(writer,'/note',{path:'DECISION-DIRECT.md',body:'# Spoof',expectedHash:null})).status,403);
 
  // decision-scoped token can write decision with stamped actor + tokenId, but cannot write arbitrary notes
  const ok=await call(decisionTok,'/decision',{text:'Approved by decision token',topic:'Policy',date:'2026-10-21',time:'10:00'});

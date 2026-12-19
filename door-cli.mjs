@@ -60,7 +60,7 @@ export async function runDoor(verb,args){
    return call('POST','/results',{body:{seat:rest[0],body:await readBody(flag,rest),date:flag.date,...(flag.expected?{expectedHash:flag.expected}:{})}});
   }
   case 'decision':{ // door decision "<text>" (--topic <name> | --file <vault path>) [--time HH:MM]
-   if(!rest.length)throw Error('Use decision "<text>" --topic <name> (or --file <log-dir>/<date>/OWNER-DECISION-...md)');
+   if(!rest.length)throw Error('Use decision "<text>" --topic <name> (or --file <log-dir>/<date>/DECISION-...md)');
    return call('POST','/decision',{body:{text:rest.join(' '),topic:flag.topic,file:flag.file,time:flag.time,date:flag.date}});
   }
   case 'ask':{ // door ask "<question>" --connection <id> --consent [--allow-failover]

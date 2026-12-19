@@ -65,10 +65,12 @@ test('manifest is served and valid; offline search returns results from the save
   const html=await (await fetch(base+'/')).text();
   assert.match(html,/manifest\.webmanifest/);
   assert.match(html,/phone\.css/);
-  const snapshot=await (await fetch(base+'/api/offline-index')).json();
+  const ownerToken=(await fs.readFile(path.join(data,'owner-session.token'),'utf8')).trim();
+  const ownerHeaders={'X-Adamantium-Session':ownerToken};
+  const snapshot=await (await fetch(base+'/api/offline-index',{headers:ownerHeaders})).json();
   assert.equal(snapshot.saved,true);
   assert.ok(snapshot.docs.some(d=>d.path==='Needle.md'));
-  const live=await (await fetch(base+'/api/search?'+new URLSearchParams({q:'UniqueOfflineNeedle'}))).json();
+  const live=await (await fetch(base+'/api/search?'+new URLSearchParams({q:'UniqueOfflineNeedle'}),{headers:ownerHeaders})).json();
   assert.equal(live[0].path,'Needle.md');
   child.kill();
   const offline=handleOfflineApi(base+'/api/search?q=UniqueOfflineNeedle',snapshot);

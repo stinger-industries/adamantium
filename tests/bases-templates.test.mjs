@@ -116,10 +116,12 @@ test('0.4.3 HTTP: a .base file shows every Markdown note of the vault except Exc
  const socket=net.createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');const port=socket.address().port;await new Promise(r=>socket.close(r));assert.notEqual(port,4173);
  const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,PORT:String(port),ADAMANTIUM_VAULT:vault,ADAMANTIUM_DATA_DIR:path.join(root,'data'),ADAMANTIUM_REUSE_INDEX:'0'},stdio:['ignore','pipe','pipe']});
  let errors='';child.stderr.on('data',b=>{errors+=b;});const base='http://127.0.0.1:'+port;
- const get=async(route,params={})=>{const r=await fetch(base+'/api/'+route+'?'+new URLSearchParams(params));const text=await r.text();assert.equal(r.status,200,text);return JSON.parse(text);};
+ let ownerHeaders={};
+ const get=async(route,params={})=>{const r=await fetch(base+'/api/'+route+'?'+new URLSearchParams(params),{headers:route==='status'?{}:ownerHeaders});const text=await r.text();assert.equal(r.status,200,text);return JSON.parse(text);};
  const until=async fn=>{for(let i=0;i<150;i++){const result=await fn();if(result)return result;await new Promise(r=>setTimeout(r,100));}throw Error('Timed out: '+errors);};
  try{
   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(errors||'Startup timeout')),15000);child.once('error',reject);child.stdout.on('data',b=>{if(String(b).includes('Adamantium:')){clearTimeout(timer);resolve();}});});
+  ownerHeaders={'X-Adamantium-Session':(await fsp.readFile(path.join(root,'data','owner-session.token'),'utf8')).trim()};
   await until(async()=>(await get('status')).phase==='ready');
   assert.deepEqual((await get('workspace/templates')).map(t=>t.name),['Daily','Legal/00-INDEX']);
   const rendered=await get('workspace/template',{path:'Templates/Legal/00-INDEX.md',title:'x'});assert.equal(rendered.body,'# Legal');
@@ -130,6 +132,6 @@ test('0.4.3 HTTP: a .base file shows every Markdown note of the vault except Exc
   const paged=await get('workspace/base',{file:'Everything.base',pageSize:'10',offset:'30'});assert.equal(paged.total,35);assert.equal(paged.shown,5);
   const open=await get('workspace/base',{file:'Open.base'});assert.equal(open.name,'Everything');assert.equal(open.total,2);
   const openOnly=await get('workspace/base',{file:'Open.base',view:'Open only'});assert.equal(openOnly.name,'Open only');assert.equal(openOnly.total,1);
-  const bad=await fetch(base+'/api/workspace/base?'+new URLSearchParams({file:'Open.base',view:'Missing'}));assert.notEqual(bad.status,200);
+  const bad=await fetch(base+'/api/workspace/base?'+new URLSearchParams({file:'Open.base',view:'Missing'}),{headers:ownerHeaders});assert.notEqual(bad.status,200);
  }finally{if(child.exitCode===null){const ended=once(child,'exit');child.kill();await ended;}await fsp.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });

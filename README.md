@@ -12,7 +12,7 @@ Adamantium was built to end session amnesia. It indexes your Markdown handoff no
 
 - Runs **100% locally on Node.js 24+** (`127.0.0.1` loopback only) — your notes and code never leave your machine unless you explicitly connect a model.
 - Fast full-text search, interactive graph, Bases, Canvas, community detection, and cross-file call resolution across Obsidian-style Markdown vaults and codebases without modifying your originals.
-- Scoped token door (`adamantium door ...`) with per-action receipts so AI coding tools can pull exact context and handoff notes safely.
+- Scoped token door (`node adamantium-cli.mjs door ...`, or `adamantium door ...` after a global install) with per-action receipts so AI coding tools can pull exact context and handoff notes safely.
 
 ## Quick Setup (3 Steps)
 
@@ -27,8 +27,8 @@ Adamantium was built to end session amnesia. It indexes your Markdown handoff no
    ADAMANTIUM_VAULT=/path/to/your/vault npm start
    ```
    *(On Windows PowerShell: `$env:ADAMANTIUM_VAULT = "C:\path\to\vault"; npm start`)*
-3. **Open your browser:**
-   Visit `http://127.0.0.1:4173` (or run `node adamantium-cli.mjs --help` for CLI commands).
+3. **Open the authenticated launch URL printed by `npm start`:**
+   On startup, `npm start` prints a local URL with a per-session owner token (`http://127.0.0.1:4173/?token=...`). Open that exact URL in your browser (it sets an `HttpOnly; SameSite=Strict` session cookie and redirects to `/`). On Windows you can also run `Start-Adamantium.ps1`, which starts the server and opens the tokenized URL for you. For CLI commands from a cloned repo, run `node adamantium-cli.mjs --help` (`adamantium` is available only after a global install).
 
 ## Security & Scope
 

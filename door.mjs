@@ -11,10 +11,10 @@ export const DOOR_VERSION='0.6.2-door';
 export const DOOR_BASE='/api/door/v1';
 export const ACTOR=/^[a-z0-9][a-z0-9._-]{1,39}$/;
 export const SCOPES=['read','write','decision','owner'];
-const LOG_DIR=(process.env.ADAMANTIUM_LOG_DIR||'Director-Log').replace(/^\/+|\/+$/g,'')||'Director-Log';
+const LOG_DIR=(process.env.ADAMANTIUM_LOG_DIR||'Logs').replace(/^\/+|\/+$/g,'')||'Logs';
 const isOwnerRecordPath=relative=>{
  const norm=String(relative||'').replaceAll('\\','/').replace(/^\/+/,'');
- return /(^|\/)OWNER-DECISION[^/]*\.md$/i.test(norm)||norm===LOG_DIR||norm.startsWith(LOG_DIR+'/');
+ return /(^|\/)DECISION[^/]*\.md$/i.test(norm)||norm===LOG_DIR||norm.startsWith(LOG_DIR+'/');
 };
 const canWriteOwnerRecord=scope=>scope==='owner'||scope==='decision';
 const canWriteNote=scope=>scope==='write'||scope==='owner';
@@ -31,9 +31,9 @@ const ROUTES=[
  ['POST','/ask','read','connectionId, question, consent:true, allowFailover?:boolean. A model answers from door read evidence only.'],
  ['POST','/note','write','path, body, properties?, expectedHash (null to create). Stale hash refused. Receipt with sha256 and revision.'],
  ['POST','/results','owner','body, title?, date?, expectedHash?. Writes an actor-stamped report under the log folder (owner/decision scope).'],
- ['POST','/decision','owner','text, topic or file, time?, date?. Appends an actor-stamped timed line to the day\'s OWNER-DECISION file (owner/decision scope).'],
- ['POST','/code/scan','write','directory. Scans a code project for the code map (no vault write).'],
- ['POST','/model/attach','write','profile (adamantium.ai/v1 card), key, allowLocal?. The key stays in this process only.']
+ ['POST','/decision','owner','text, topic or file, time?, date?. Appends an actor-stamped timed line to the day\'s DECISION file (owner/decision scope).'],
+ ['POST','/code/scan','owner','directory. Scans a code project for the code map (owner/decision scope; no vault write).'],
+ ['POST','/model/attach','owner','profile (adamantium.ai/v1 card), key, allowLocal?. The key stays in this process only (owner/decision scope).']
 ];
 export const doorRoutes=()=>ROUTES.map(([method,route,scope,about])=>({method,path:DOOR_BASE+route,scope,about}));
 const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
@@ -211,11 +211,11 @@ export function createDoor({dataRoot,vault,workspace,db,queryPool,projectJob,sca
   if(input.time&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time))throw bad('time must be HH:MM.');
   const time=input.time||etTime();let relative;
   const escapedLogDir=LOG_DIR.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  if(input.file){relative=String(input.file);if(!new RegExp('^'+escapedLogDir+'/'+date+'/OWNER-DECISION[^/]*\\.md$').test(relative))throw bad(`file must be ${LOG_DIR}/${date}/OWNER-DECISION-*.md`);}
-  else{const topic=String(input.topic||'').trim().toUpperCase().replace(/[^A-Z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,80);if(!topic)throw bad('Give a topic or the file of the day.');relative=`${LOG_DIR}/${date}/OWNER-DECISION-${topic}-${date}.md`;}
+  if(input.file){relative=String(input.file);if(!new RegExp('^'+escapedLogDir+'/'+date+'/DECISION[^/]*\\.md$').test(relative))throw bad(`file must be ${LOG_DIR}/${date}/DECISION-*.md`);}
+  else{const topic=String(input.topic||'').trim().toUpperCase().replace(/[^A-Z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,80);if(!topic)throw bad('Give a topic or the file of the day.');relative=`${LOG_DIR}/${date}/DECISION-${topic}-${date}.md`;}
   const line=`- ${time} [${who.actor}#${who.id}]: ${text.replace(/\r?\n/g,' ')}`;
   for(let attempt=0;;attempt++){
-   const current=readRaw(relative),body=current?current.raw.replace(/\s*$/,'\n')+line+'\n':`# Owner decisions, ${date} (recorded by ${who.actor}#${who.id})\n${line}\n`;
+   const current=readRaw(relative),body=current?current.raw.replace(/\s*$/,'\n')+line+'\n':`# Decisions, ${date} (recorded by ${who.actor}#${who.id})\n${line}\n`;
    try{return write(who,{path:relative,body,expectedHash:current?current.sha256:null},'decision');}catch(error){if(error.status!==409||attempt>=3)throw error;}
   }
  }
@@ -270,7 +270,7 @@ export function createDoor({dataRoot,vault,workspace,db,queryPool,projectJob,sca
   if(!who){log({actor:null,kind:'refused',route,method,reason:'no valid token'});return refuse(res,json,401,'A door token is required (Authorization: Bearer ...). The owner mints one with `door mint`.');}
   if(!entry)return refuse(res,json,404,'Unknown door route. GET '+DOOR_BASE+'/ lists them.');
   if(entry[2]==='write'&&!canWriteNote(who.scope)){log({actor:who.actor,tokenId:who.id,kind:'refused',route,method,reason:'read-only token'});return refuse(res,json,403,'This token cannot write notes. Ask the owner for a write or owner token.');}
-  if(entry[2]==='owner'&&!canWriteOwnerRecord(who.scope)){log({actor:who.actor,tokenId:who.id,kind:'refused',route,method,reason:'insufficient scope for owner record'});return refuse(res,json,403,'Owner decision and report records require an owner or decision token.');}
+  if(entry[2]==='owner'&&!canWriteOwnerRecord(who.scope)){log({actor:who.actor,tokenId:who.id,kind:'refused',route,method,reason:'insufficient scope for owner action'});return refuse(res,json,403,'This route requires an owner or decision token.');}
   if(method==='POST'&&req.headers.origin)return refuse(res,json,403,'The door takes tokens from programs, not from web pages.');
   const q=Object.fromEntries(url.searchParams),actor=who.actor,hook=req.headers['x-door-purpose']==='hook'; // a hook's own lookups are logged apart, so they never count as the AI's search or read
   try{

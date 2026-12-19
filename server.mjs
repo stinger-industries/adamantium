@@ -159,7 +159,11 @@ async function scanProject(directory){
  const lstat=await fsp.lstat(directory);
  if(lstat.isSymbolicLink()||!lstat.isDirectory())throw Error('Choose a local project folder (symlinks are refused).');
  const real=await fsp.realpath(directory);
- if(real===path.parse(real).root||real===process.env.USERPROFILE||real===process.env.HOME)throw Error('Choose a project folder, not an entire drive or home directory.');
+ const normPath=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resolve(p);
+ const realNorm=normPath(real),rootNorm=normPath(path.parse(real).root);
+ const homeDirs=[process.env.USERPROFILE,process.env.HOME].filter(Boolean).map(normPath);
+ const blockedDirs=homeDirs.flatMap(h=>['.ssh','.gnupg','.aws','.kube','.config'].map(d=>path.join(h,d)));
+ if(realNorm===rootNorm||homeDirs.includes(realNorm)||blockedDirs.some(b=>realNorm===b||realNorm.startsWith(b+path.sep)))throw Error('Choose a project folder, not an entire drive, home directory, or system/credential directory.');
  if(!(await fsp.stat(real)).isDirectory())throw Error('Choose a folder.');
  if(localConfig.project!==real){
   const nextConfig={...localConfig,project:real},configPath=path.join(dataRoot,'local-config.json');
@@ -703,7 +707,7 @@ const server=http.createServer(async(req,res)=>{
     fs.createReadStream(path.join(root,'dist',file)).pipe(res);
   } catch(e) {json(res,{error:e.message||'Request failed'},e.status||400);}
 });
-server.listen(port,'127.0.0.1',()=>console.log(`Adamantium: http://127.0.0.1:${port}`));
+server.listen(port,'127.0.0.1',()=>console.log(`Adamantium: http://127.0.0.1:${port}/?token=${encodeURIComponent(ownerSessionToken)}`));
 if(localConfig.project)scanProject(localConfig.project).catch(error=>{projectJob={phase:'error',error:'Previous project could not reopen: '+error.message};});
 const receiptPath=path.join(dataRoot,'index-receipt.json');
 if(process.env.ADAMANTIUM_REUSE_INDEX==='1'&&fs.existsSync(receiptPath)){

@@ -30,6 +30,8 @@ async function boot({write=true,env={}}={}){
  child.stderr.on('data',b=>errors+=b);
  const base='http://127.0.0.1:'+port;
  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(errors||'Startup timeout')),20000);child.once('error',reject);child.stdout.on('data',b=>{if(String(b).includes('Adamantium:')){clearTimeout(timer);resolve();}});});
+ const ownerToken=fsSync.readFileSync(path.join(dataDir,'owner-session.token'),'utf8').trim();
+ const ownerHeaders={'X-Adamantium-Session':ownerToken};
  const until=async(fn,what='condition')=>{for(let i=0;i<150;i++){const r=await fn();if(r)return r;await sleep(100);}throw Error('Timed out waiting for '+what+': '+errors);};
  await until(async()=>(await (await fetch(base+'/api/status')).json()).phase==='ready','index ready');
  const env2={...process.env,ADAMANTIUM_DATA_DIR:dataDir,ADAMANTIUM_DOOR_URL:base};
@@ -38,7 +40,7 @@ async function boot({write=true,env={}}={}){
  const mint=(actor,scope)=>{const out=path.join(root,'tokens',actor+'.token'),r=runCli(['mint',actor,'--scope',scope,'--out',out]);assert.equal(r.status,0,r.stderr);return {file:out,token:fsSync.readFileSync(out,'utf8').trim(),stdout:r.stdout};};
  const stop=async()=>{if(child.exitCode===null){const ended=once(child,'exit');child.kill();await ended;}await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});};
  const call=async(token,method,route,body,query={})=>{const url=new URL(base+DOOR_BASE+route);for(const [k,v] of Object.entries(query))url.searchParams.set(k,String(v));const r=await fetch(url,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body!==undefined?JSON.stringify(body):undefined});return {status:r.status,json:await r.json().catch(()=>null)};};
- return {root,vault,dataDir,port,base,until,runCli,runCliAsync,mint,stop,call,env2};
+ return {root,vault,dataDir,port,base,ownerHeaders,until,runCli,runCliAsync,mint,stop,call,env2};
 }
 const cliJson=r=>{assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);};
 
@@ -104,7 +106,7 @@ test('write routes: read-only token refused; stale write refused; actor and rece
  assert.equal(await fs.readFile(path.join(d.vault,'Notes','New.md'),'utf8'),body1,'a refused write changes nothing');
  const body2='# New\nsecond version\n',second=await d.call(writer,'POST','/note',{path:'Notes/New.md',body:body2,expectedHash:first.json.sha256});
  assert.equal(second.status,200);assert.equal(second.json.previousHash,first.json.sha256);assert.equal(second.json.sha256,fingerprint(body2));assert.equal(second.json.created,false);assert.ok(second.json.revision?.id);
- const revision=await (await fetch(d.base+'/api/notebook/note?id='+second.json.revision.id)).json();assert.equal(revision.body,body1,'the old text is kept as a revision');assert.equal(revision.properties.actor,'seat-a','the revision names the actor');
+ const revision=await (await fetch(d.base+'/api/notebook/note?id='+second.json.revision.id,{headers:d.ownerHeaders})).json();assert.equal(revision.body,body1,'the old text is kept as a revision');assert.equal(revision.properties.actor,'seat-a','the revision names the actor');
  const withProps=await d.call(writer,'POST','/note',{path:'Notes/Props.md',body:'# P\n',properties:{status:'draft',n:3},expectedHash:null});assert.equal(withProps.status,200);assert.match(await fs.readFile(path.join(d.vault,'Notes','Props.md'),'utf8'),/^---\n[\s\S]*status: draft/);
  assert.equal((await d.call(writer,'POST','/note',{path:'.obsidian/x.md',body:'x',expectedHash:null})).status,403);assert.equal((await d.call(writer,'POST','/note',{path:'../x.md',body:'x',expectedHash:null})).status,400);assert.equal((await d.call(writer,'POST','/note',{path:'a.exe',body:'x',expectedHash:null})).status,400);
  assert.equal((await d.call(writer,'POST','/note',{path:'Board.canvas',body:'not json',expectedHash:null})).status,400);
@@ -119,7 +121,7 @@ test('results and decision require owner/decision scope and stamp authenticated 
  const d=await boot();t.after(d.stop);const writer=d.mint('worker-1','write').token,owner=d.mint('owner-1','owner').token,reader=d.mint('reader-1','read').token;
  assert.equal((await d.call(writer,'POST','/results',{seat:'spoofed',date:DAY,body:'# RESULTS\n'})).status,403,'generic write token cannot write results');
  assert.equal((await d.call(writer,'POST','/decision',{text:'Spoofed decision',topic:'Test',date:DAY})).status,403,'generic write token cannot write decisions');
- const r1=await d.call(owner,'POST','/results',{seat:'spoofed',date:DAY,body:'# RESULTS\nline one\n'});assert.equal(r1.status,200);assert.equal(r1.json.path,`Director-Log/${DAY}/OWNER-1-RESULTS-${DAY}.md`,'seat is bound to authenticated actor');
+ const r1=await d.call(owner,'POST','/results',{seat:'spoofed',date:DAY,body:'# RESULTS\nline one\n'});assert.equal(r1.status,200);assert.equal(r1.json.path,`Logs/${DAY}/OWNER-1-RESULTS-${DAY}.md`,'seat is bound to authenticated actor');
  const r1Disk=await fs.readFile(path.join(d.vault,...r1.json.path.split('/')),'utf8');
  assert.equal(r1.json.sha256,fingerprint(r1Disk));assert.equal(r1.json.kind,'results');assert.equal(r1.json.actor,'owner-1');assert.ok(r1.json.tokenId);assert.match(r1Disk,/<!-- recorded-by: owner-1 token:/);
  assert.equal((await d.call(owner,'POST','/results',{seat:'OWNER-1',date:DAY,body:'again'})).status,409,'overwriting needs the sha you read');
@@ -127,21 +129,22 @@ test('results and decision require owner/decision scope and stamp authenticated 
  assert.equal((await d.call(owner,'POST','/results',{seat:'x y',body:'x'})).status,400);assert.equal((await d.call(owner,'POST','/results',{seat:'OWNER-1',date:'2026-13-45',body:'x'})).status,400);
  const noted=(await d.call(reader,'GET','/note',undefined,{path:r1.json.path})).json;assert.equal(noted.sha256,r2.json.sha256,'door note returns the same sha as the receipt');
  const d1=await d.call(owner,'POST','/decision',{text:'Owner said yes to the door.',topic:'Door test',date:DAY,time:'13:05'}),d2=await d.call(owner,'POST','/decision',{text:'Second line.',topic:'Door test',date:DAY,time:'13:06'});
- assert.equal(d1.status,200);assert.equal(d1.json.path,`Director-Log/${DAY}/OWNER-DECISION-DOOR-TEST-${DAY}.md`);assert.equal(d2.json.previousHash,d1.json.sha256);assert.equal(d1.json.kind,'decision');assert.ok(d1.json.tokenId);
- const file=await fs.readFile(path.join(d.vault,...d1.json.path.split('/')),'utf8');assert.match(file,/^# Owner decisions, 2026-10-21 \(recorded by owner-1#[0-9a-f]{12}\)\n- 13:05 \[owner-1#[0-9a-f]{12}\]: Owner said yes to the door\.\n- 13:06 \[owner-1#[0-9a-f]{12}\]: Second line\.\n$/);assert.equal(d2.json.sha256,fingerprint(file));
- assert.equal((await d.call(owner,'POST','/decision',{text:'x',file:`Director-Log/${DAY}/NOTES.md`,date:DAY})).status,400);assert.equal((await d.call(owner,'POST','/decision',{text:'x'})).status,400);assert.equal((await d.call(owner,'POST','/decision',{text:'x',topic:'t',time:'25:99'})).status,400);
+ assert.equal(d1.status,200);assert.equal(d1.json.path,`Logs/${DAY}/DECISION-DOOR-TEST-${DAY}.md`);assert.equal(d2.json.previousHash,d1.json.sha256);assert.equal(d1.json.kind,'decision');assert.ok(d1.json.tokenId);
+ const file=await fs.readFile(path.join(d.vault,...d1.json.path.split('/')),'utf8');assert.match(file,/^# Decisions, 2026-10-21 \(recorded by owner-1#[0-9a-f]{12}\)\n- 13:05 \[owner-1#[0-9a-f]{12}\]: Owner said yes to the door\.\n- 13:06 \[owner-1#[0-9a-f]{12}\]: Second line\.\n$/);assert.equal(d2.json.sha256,fingerprint(file));
+ assert.equal((await d.call(owner,'POST','/decision',{text:'x',file:`Logs/${DAY}/NOTES.md`,date:DAY})).status,400);assert.equal((await d.call(owner,'POST','/decision',{text:'x'})).status,400);assert.equal((await d.call(owner,'POST','/decision',{text:'x',topic:'t',time:'25:99'})).status,400);
  const both=await Promise.all([1,2,3,4].map(i=>d.call(owner,'POST','/decision',{text:'parallel '+i,topic:'Race',date:DAY,time:'14:0'+i})));
- assert.ok(both.every(r=>r.status===200),'concurrent appends retry instead of losing lines: '+JSON.stringify(both.map(r=>[r.status,r.json?.error])));const race=await fs.readFile(path.join(d.vault,'Director-Log',DAY,`OWNER-DECISION-RACE-${DAY}.md`),'utf8');for(let i=1;i<=4;i++)assert.ok(race.includes('parallel '+i));
+ assert.ok(both.every(r=>r.status===200),'concurrent appends retry instead of losing lines: '+JSON.stringify(both.map(r=>[r.status,r.json?.error])));const race=await fs.readFile(path.join(d.vault,'Logs',DAY,`DECISION-RACE-${DAY}.md`),'utf8');for(let i=1;i<=4;i++)assert.ok(race.includes('parallel '+i));
 });
 
 test('code routes: scan a project, find a symbol, callers and callees with file:line, file symbols, code context',async t=>{
- const d=await boot();t.after(d.stop);const writer=d.mint('seat-code','write').token,reader=d.mint('seat-code-r','read').token;
+ const d=await boot();t.after(d.stop);const owner=d.mint('seat-code-o','owner').token,writer=d.mint('seat-code','write').token,reader=d.mint('seat-code-r','read').token;
  assert.equal((await d.call(reader,'GET','/code',undefined,{q:'alpha'})).status,409,'no scan yet');
  const project=path.join(d.root,'proj');await fs.mkdir(project);
  await fs.writeFile(path.join(project,'a.js'),'export function beta(){return 1;}\nexport function alpha(){return beta();}\n');await fs.writeFile(path.join(project,'b.js'),"import {alpha} from './a.js';\nexport function gamma(){return alpha();}\n");
  assert.equal((await d.call(reader,'POST','/code/scan',{directory:project})).status,403);
- assert.equal((await d.call(writer,'POST','/code/scan',{directory:project})).status,200);
- await d.until(async()=>(await (await fetch(d.base+'/api/project/status')).json()).phase==='complete','scan');
+ assert.equal((await d.call(writer,'POST','/code/scan',{directory:project})).status,403,'write token cannot scan arbitrary directories');
+ assert.equal((await d.call(owner,'POST','/code/scan',{directory:project})).status,200);
+ await d.until(async()=>(await (await fetch(d.base+'/api/project/status',{headers:d.ownerHeaders})).json()).phase==='complete','scan');
  const found=(await d.call(reader,'GET','/code',undefined,{q:'beta'})).json;assert.ok(found.count>=1);const beta=found.symbols.find(s=>s.name==='beta'&&s.path==='a.js');assert.ok(beta&&beta.line===1,'symbol with file and line');
  const rel=(await d.call(reader,'GET','/code',undefined,{id:beta.id})).json;assert.equal(rel.symbol.path,'a.js');assert.ok(rel.callers.some(c=>c.name==='alpha'&&c.path==='a.js'),'alpha calls beta');
  const inFile=(await d.call(reader,'GET','/code',undefined,{file:'a.js'})).json;assert.deepEqual(inFile.symbols.map(s=>s.name).sort(),['alpha','beta']);
@@ -150,14 +153,15 @@ test('code routes: scan a project, find a symbol, callers and callees with file:
 });
 
 test('customer model: answers from door evidence only, needs consent, no evidence means no model call, key never returned',async t=>{
- const d=await boot();t.after(d.stop);const writer=d.mint('tenant-acme-model','write').token;
+ const d=await boot();t.after(d.stop);const owner=d.mint('tenant-acme-owner','owner').token,writer=d.mint('tenant-acme-model','write').token;
  const seen=[];
  const stub=http.createServer(async(req,res)=>{const chunks=[];for await(const c of req)chunks.push(c);const body=chunks.length?JSON.parse(Buffer.concat(chunks)):null;seen.push({url:req.url,auth:req.headers.authorization,body});res.setHeader('Content-Type','application/json');
   if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'stub-1'}]}));
   res.end(JSON.stringify({choices:[{message:{content:'Doorneedle is in Alpha [1].'}}]}));});
  stub.listen(0,'127.0.0.1');await once(stub,'listening');t.after(()=>stub.close());const endpoint='http://127.0.0.1:'+stub.address().port+'/v1';
- const attached=await d.call(writer,'POST','/model/attach',{profile:{schema:'adamantium.ai/v1',name:'Acme model',model:'stub-1',endpoint,allowLocal:true},key:'sk-test-secret-123'});assert.equal(attached.status,200);assert.ok(!JSON.stringify(attached.json).includes('sk-test-secret-123'));
- assert.equal((await d.call(writer,'POST','/model/attach',{profile:{schema:'adamantium.ai/v1',name:'x',model:'m',endpoint,command:'rm'},key:''})).status,400,'cards with commands are refused');
+ assert.equal((await d.call(writer,'POST','/model/attach',{profile:{schema:'adamantium.ai/v1',name:'Acme model',model:'stub-1',endpoint,allowLocal:true},key:'sk-test-secret-123'})).status,403,'write token cannot attach model endpoints');
+ const attached=await d.call(owner,'POST','/model/attach',{profile:{schema:'adamantium.ai/v1',name:'Acme model',model:'stub-1',endpoint,allowLocal:true},key:'sk-test-secret-123'});assert.equal(attached.status,200);assert.ok(!JSON.stringify(attached.json).includes('sk-test-secret-123'));
+ assert.equal((await d.call(owner,'POST','/model/attach',{profile:{schema:'adamantium.ai/v1',name:'x',model:'m',endpoint,command:'rm'},key:''})).status,400,'cards with commands are refused');
  const models=(await d.call(writer,'GET','/models')).json.models;assert.equal(models.length,1);assert.ok(!JSON.stringify(models).includes('sk-test'));
  const id=attached.json.id,ask=body=>d.call(writer,'POST','/ask',{connectionId:id,...body});
  const before=seen.length;assert.equal((await ask({question:'Where is the doorneedle?'})).status,400,'consent is required');assert.equal(seen.length,before,'no provider call without consent');
@@ -185,7 +189,7 @@ test('Assistant is a client of the same door: connector chat gathers its vault c
   res.statusCode=404;res.end('{}');});
  stub.listen(0,'127.0.0.1');await once(stub,'listening');t.after(()=>stub.close());
  const d=await boot({env:{ADAMANTIUM_ASSISTANT_ORIGIN:'https://127.0.0.1:'+stub.address().port,NODE_EXTRA_CA_CERTS:certPath}});t.after(d.stop);
- const post=(route,body,cookie)=>fetch(d.base+route,{method:'POST',headers:{Origin:d.base,'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(body)});
+ const post=(route,body,cookie)=>fetch(d.base+route,{method:'POST',headers:{Origin:d.base,'Content-Type':'application/json',...d.ownerHeaders,...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(body)});
  const connect=await post('/api/assistant/connect',{});assert.equal(connect.status,200,await connect.clone().text());const {url}=await connect.json(),binding=/adamantium_connect=([^;]+)/.exec(connect.headers.getSetCookie().join(';'))[1],state=new URL(url).searchParams.get('state');
  const callback=await fetch(d.base+'/assistant/callback?state='+state+'&code=stub-code',{headers:{Cookie:'adamantium_connect='+binding},redirect:'manual'});assert.equal(callback.status,303);const session=/adamantium_assistant=([^;]+)/.exec(callback.headers.getSetCookie().join(';'))[1];
  const chat=await post('/api/assistant/chat',{message:'Where is the doorneedle?',allowSearch:true},'adamantium_assistant='+session);assert.equal(chat.status,200,await chat.clone().text());const answer=await chat.json();
@@ -211,13 +215,13 @@ test('CLI: every door verb works from one command (local or remote)',async t=>{
  const put=cliJson(as(w,['put','Notes/Cli.md','--file',local,'--new']));assert.equal(put.actor,'seat-cli');assert.equal(put.sha256,fingerprint('# From CLI\nclineedle text\n'));
  assert.equal(as(w,['put','Notes/Cli.md','--file',local,'--new']).status,1,'second create is refused');assert.equal(as(w,['put','Notes/Cli.md','--file',local]).status,1,'must say --new or --expected');
  assert.equal(cliJson(as(w,['put','Notes/Cli.md','--file',local,'--expected',put.sha256])).previousHash,put.sha256);
- const res=cliJson(as(w,['results','SEAT-CLI','--file',local,'--date',DAY]));assert.equal(res.path,`Director-Log/${DAY}/SEAT-CLI-RESULTS-${DAY}.md`);
+ const res=cliJson(as(w,['results','SEAT-CLI','--file',local,'--date',DAY]));assert.equal(res.path,`Logs/${DAY}/SEAT-CLI-RESULTS-${DAY}.md`);
  assert.equal(cliJson(as(w,['decision','Yes to the door','--topic','cli test','--date',DAY,'--time','13:07'])).kind,'decision');
  assert.equal(as(r,['put','Notes/X.md','--file',local,'--new']).status,1,'a read token cannot write');
  const via=spawnSync(process.execPath,[cli,'door','results','SEAT-CLI','--stdin','--date',DAY,'--expected',res.sha256],{env:{...d.env2,ADAMANTIUM_DOOR_TOKEN_FILE:w.file},input:'# from stdin\n',encoding:'utf8'});assert.ok(JSON.parse(via.stdout).bytes>13);
  assert.ok(cliJson(as(w,['receipts','--actor','seat-cli'])).receipts.length>=5);assert.deepEqual(cliJson(as(w,['models'])).models,[]);
  const project=path.join(d.root,'cliproj');await fs.mkdir(project);await fs.writeFile(path.join(project,'m.js'),'export function onlyone(){return 1;}\n');
- assert.equal(cliJson(as(w,['code-scan',project])).started,true);await d.until(async()=>(await (await fetch(d.base+'/api/project/status')).json()).phase==='complete','scan');
+ assert.equal(cliJson(as(w,['code-scan',project])).started,true);await d.until(async()=>(await (await fetch(d.base+'/api/project/status',{headers:d.ownerHeaders})).json()).phase==='complete','scan');
  assert.equal(cliJson(as(w,['code','onlyone'])).symbols[0].path,'m.js');
  const stub=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(req.url.endsWith('/models')?JSON.stringify({data:[{id:'m1'}]}):JSON.stringify({choices:[{message:{content:'ok [1]'}}]}));});stub.listen(0,'127.0.0.1');await once(stub,'listening');t.after(()=>stub.close());
  const card=path.join(d.root,'card.json');await fs.writeFile(card,JSON.stringify({schema:'adamantium.ai/v1',name:'CLI model',model:'m1',endpoint:'http://127.0.0.1:'+stub.address().port+'/v1',allowLocal:true}));

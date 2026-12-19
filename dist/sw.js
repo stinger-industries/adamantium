@@ -12,6 +12,12 @@ self.addEventListener('activate',event=>{
 async function jsonResponse(result){
  return new Response(JSON.stringify(result.body),{status:result.status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 }
+async function clearIndex(){
+ try{
+  const cache=await caches.open(CACHE);
+  await cache.delete(INDEX);
+ }catch{}
+}
 async function snapshot(){
  const cached=await caches.match(INDEX);
  if(!cached)return null;
@@ -25,13 +31,22 @@ async function fromIndex(request){
 async function networkThenIndex(request){
  try{
   const response=await fetch(request);
-  if(response.ok)return response;
- }catch{}
- return fromIndex(request);
+  if(response.status===401||response.status===403){
+   await clearIndex();
+   return response;
+  }
+  return response;
+ }catch{
+  return fromIndex(request);
+ }
 }
 async function cacheIndex(request){
  try{
   const response=await fetch(request);
+  if(response.status===401||response.status===403){
+   await clearIndex();
+   return response;
+  }
   if(response.ok){
    const copy=response.clone();
    const cache=await caches.open(CACHE);

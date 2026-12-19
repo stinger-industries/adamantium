@@ -132,7 +132,8 @@ test('UI returns the same Obsidian import report the first time a vault with .ob
   const until=async fn=>{for(let i=0;i<100;i++){const result=await fn();if(result)return result;await new Promise(r=>setTimeout(r,100));}throw Error('Timed out: '+errors);};
   await until(async()=>(await (await fetch(base+'/api/status')).json()).phase==='ready');
   const cliText=(await exec(process.execPath,[cli,'import-obsidian',vault],{windowsHide:true})).stdout.trim();
-  const api=await (await fetch(base+'/api/workspace/obsidian-import')).json();
+  const ownerToken=(await fs.readFile(path.join(data,'owner-session.token'),'utf8')).trim();
+  const api=await (await fetch(base+'/api/workspace/obsidian-import',{headers:{'X-Adamantium-Session':ownerToken}})).json();
   assert.equal(api.hasObsidian,true);
   assert.equal(api.text.trim(),cliText);
   assert.match(api.text,/page-preview/);
