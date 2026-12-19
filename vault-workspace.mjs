@@ -76,6 +76,18 @@ export class VaultWorkspace{
   }
   return full;
  }
+ assetFile(relative,{honorExclusions=true}={}){
+  if(typeof relative!=='string'||!relative)throw accessError('Choose a relative file inside the vault.',400);
+  if(hasHiddenSegment(relative))throw accessError('Hidden folders are not served.',403);
+  const canon=this.canonical(relative);
+  if(hasHiddenSegment(canon))throw accessError('Hidden folders are not served.',403);
+  if(canon.split(/[\\/]/).some(p=>/^[^~.]{1,6}~\d+$/i.test(p)))throw accessError('Windows short-name paths are not served.',403);
+  if(honorExclusions){
+   const filters=loadExcludeFilters(this.root);
+   if(pathIgnored(relative,filters)||pathIgnored(canon,filters))throw accessError('Excluded vault files are not served.',403);
+  }
+  return this.file(relative);
+ }
  _readInternalJson(relative){
   const full=this.file(relative);
   const st=fs.lstatSync(full);

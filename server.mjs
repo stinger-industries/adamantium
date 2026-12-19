@@ -159,11 +159,15 @@ async function scanProject(directory){
  const lstat=await fsp.lstat(directory);
  if(lstat.isSymbolicLink()||!lstat.isDirectory())throw Error('Choose a local project folder (symlinks are refused).');
  const real=await fsp.realpath(directory);
+ if(/^(\\\\|\/\/)/.test(real))throw Error('Network/UNC project paths are refused.');
  const normPath=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resolve(p);
  const realNorm=normPath(real),rootNorm=normPath(path.parse(real).root);
  const homeDirs=[process.env.USERPROFILE,process.env.HOME].filter(Boolean).map(normPath);
- const blockedDirs=homeDirs.flatMap(h=>['.ssh','.gnupg','.aws','.kube','.config'].map(d=>path.join(h,d)));
+ const blockedDirs=homeDirs.flatMap(h=>['.ssh','.gnupg','.aws','.kube','.config','.adamantium'].map(d=>path.join(h,d)));
  if(realNorm===rootNorm||homeDirs.includes(realNorm)||blockedDirs.some(b=>realNorm===b||realNorm.startsWith(b+path.sep)))throw Error('Choose a project folder, not an entire drive, home directory, or system/credential directory.');
+ // Refuse any parent symlink/junction pointing into credential/hidden dirs
+ const segs=real.split(/[\\/]/).filter(Boolean);
+ if(segs.some(s=>['.ssh','.gnupg','.aws','.kube','.adamantium'].includes(s.toLowerCase())))throw Error('Credential directories are refused.');
  if(!(await fsp.stat(real)).isDirectory())throw Error('Choose a folder.');
  if(localConfig.project!==real){
   const nextConfig={...localConfig,project:real},configPath=path.join(dataRoot,'local-config.json');
@@ -335,9 +339,9 @@ async function assetNames(){
 }
 async function findAsset(relative,source){
  const clean=relative.replaceAll('\\','/').replace(/^\/+/,'');
- for(const candidate of [source?path.posix.join(path.posix.dirname(source),clean):null,clean]){if(!candidate)continue;try{const file=workspace.file(candidate);if(fs.statSync(file).isFile())return file;}catch{}}
+ for(const candidate of [source?path.posix.join(path.posix.dirname(source),clean):null,clean]){if(!candidate)continue;try{const file=workspace.assetFile(candidate);if(fs.statSync(file).isFile())return file;}catch{}}
  const matches=(await assetNames()).get(path.posix.basename(clean).toLowerCase());if(!matches?.length)return null;
- const best=nearest(source||'',matches)||[...matches].sort()[0];try{return workspace.file(best);}catch{return null;}
+ const best=nearest(source||'',matches)||[...matches].sort()[0];try{return workspace.assetFile(best);}catch{return null;}
 }
 const json=(res,obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj));};
 const summaryFields='id,path,title,folder,category,degree,mtime,bytes';
@@ -596,6 +600,10 @@ const server=http.createServer(async(req,res)=>{
     }
     if(req.method==='GET'&&url.pathname==='/api/project/source'){
       const node=projectJob.result?.nodes.find(n=>n.id===url.searchParams.get('id'));if(!node)throw Error('Unknown project source.');
+      const parts=String(node.path||'').split(/[\\/]/);
+      if(parts.some(p=>!p||p==='..'||p==='.'||p.startsWith('.')||['.ssh','.gnupg','.aws','.kube','.adamantium'].includes(p.toLowerCase())))throw Error('Hidden or credential source paths are refused.');
+      let walk=projectRoot;
+      for(const part of parts){walk=path.join(walk,part);const wst=await fsp.lstat(walk);if(wst.isSymbolicLink())throw Error('Symlinks are refused.');}
       const candidate=path.join(projectRoot,node.path),lst=await fsp.lstat(candidate);
       if(lst.isSymbolicLink()||!lst.isFile())throw Error('Source must be a regular file inside the selected project.');
       const resolved=await fsp.realpath(candidate),relative=path.relative(projectRoot,resolved);

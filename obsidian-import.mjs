@@ -71,7 +71,16 @@ export function pathIgnored(relative,filters){
  const target=String(relative||'').replaceAll('\\','/').replace(/^\/+/,'');
  if(!target)return false;
  for(const raw of filters||[]){
-  const filter=String(raw||'').replaceAll('\\','/').replace(/^\/+/,'');
+  const rawStr=String(raw||'').trim();
+  if(!rawStr)continue;
+  if(rawStr.startsWith('/')&&rawStr.lastIndexOf('/')>0){
+   const end=rawStr.lastIndexOf('/'),pat=rawStr.slice(1,end),flags=rawStr.slice(end+1);
+   if(pat.length<=200&&/^[im]*$/.test(flags)){
+    try{const re=new RegExp(pat,flags);if(re.test(target)||re.test(target.split('/').pop()))return true;}catch{}
+   }
+   continue;
+  }
+  const filter=rawStr.replaceAll('\\','/').replace(/^\/+/,'');
   if(!filter)continue;
   if(/[*?]/.test(filter)){
    const re=new RegExp('^'+filter.replace(/[.+^${}()|[\]\\]/g,'\\$&').replace(/\*\*/g,'«DS»').replace(/\*/g,'[^/]*').replace(/\?/g,'[^/]').replace(/«DS»/g,'.*')+'/?$');

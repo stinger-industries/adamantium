@@ -12,9 +12,11 @@ export const DOOR_BASE='/api/door/v1';
 export const ACTOR=/^[a-z0-9][a-z0-9._-]{1,39}$/;
 export const SCOPES=['read','write','decision','owner'];
 const LOG_DIR=(process.env.ADAMANTIUM_LOG_DIR||'Logs').replace(/^\/+|\/+$/g,'')||'Logs';
+const LOG_DIR_LOWER=LOG_DIR.toLowerCase();
 const isOwnerRecordPath=relative=>{
  const norm=String(relative||'').replaceAll('\\','/').replace(/^\/+/,'');
- return /(^|\/)DECISION[^/]*\.md$/i.test(norm)||norm===LOG_DIR||norm.startsWith(LOG_DIR+'/');
+ const lower=norm.toLowerCase();
+ return /(^|\/)DECISION[^/]*\.md$/i.test(norm)||lower===LOG_DIR_LOWER||lower.startsWith(LOG_DIR_LOWER+'/');
 };
 const canWriteOwnerRecord=scope=>scope==='owner'||scope==='decision';
 const canWriteNote=scope=>scope==='write'||scope==='owner';
@@ -28,7 +30,7 @@ const ROUTES=[
  ['GET','/code','read','q (symbol search), id (callers and callees), or file (symbols in a file), with file:line.'],
  ['GET','/receipts','read','since, actor, kind, limit. The audit trail of every door call.'],
  ['GET','/models','read','Provider connections attached to this Adamantium (no keys).'],
- ['POST','/ask','read','connectionId, question, consent:true, allowFailover?:boolean. A model answers from door read evidence only.'],
+ ['POST','/ask','owner','connectionId, question, consent:true, allowFailover?:boolean. A model answers from door read evidence only (owner/decision scope).'],
  ['POST','/note','write','path, body, properties?, expectedHash (null to create). Stale hash refused. Receipt with sha256 and revision.'],
  ['POST','/results','owner','body, title?, date?, expectedHash?. Writes an actor-stamped report under the log folder (owner/decision scope).'],
  ['POST','/decision','owner','text, topic or file, time?, date?. Appends an actor-stamped timed line to the day\'s DECISION file (owner/decision scope).'],
@@ -185,9 +187,10 @@ export function createDoor({dataRoot,vault,workspace,db,queryPool,projectJob,sca
   if(!workspace.writable)throw bad('Vault writing is off on this Adamantium (start it with ADAMANTIUM_VAULT_WRITE=1).',403);
   if(typeof relative!=='string'||!relative)throw bad('Give a vault path.');
   if(hidden(relative)||hidden(workspace.canonical(relative)))throw bad('Hidden folders such as .obsidian and .git are never written.',403);
+  const rawRelative=relative;
   relative=workspace.canonical(relative);
   if(shortFolder(relative))throw bad('Folder names in Windows short form (such as GIT~9) are not written; use the full folder name.',403);
-  if(isOwnerRecordPath(relative)&&!canWriteOwnerRecord(scope))throw bad('Owner decision and log report records require an owner or decision token.',403);
+  if((isOwnerRecordPath(rawRelative)||isOwnerRecordPath(relative))&&!canWriteOwnerRecord(scope))throw bad('Owner decision and log report records require an owner or decision token.',403);
   if(typeof body!=='string')throw bad('body must be text.');
   if(expectedHash===undefined)throw bad('expectedHash is required: send the sha256 you read, or null to create a new file.');
   if(expectedHash!==null&&!/^[0-9a-f]{64}$/.test(String(expectedHash)))throw bad('expectedHash must be a sha256 or null.');
