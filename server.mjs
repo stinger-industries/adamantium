@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -34,6 +35,38 @@ if(!configuredVault)throw Error('Choose your vault with Start-Adamantium.ps1, or
 const vault = path.resolve(configuredVault);
 const port = Number(process.env.PORT || 4173);
 fs.mkdirSync(dataRoot, {recursive: true});
+const ownerTokenFile = path.join(dataRoot, 'owner-session.token');
+const ownerSessionToken = (process.env.ADAMANTIUM_SESSION_TOKEN && process.env.ADAMANTIUM_SESSION_TOKEN.length >= 16)
+  ? process.env.ADAMANTIUM_SESSION_TOKEN
+  : crypto.randomBytes(32).toString('base64url');
+try {
+  fs.writeFileSync(ownerTokenFile, ownerSessionToken + '\n', { encoding: 'utf8', mode: 0o600 });
+} catch (error) {
+  if (error.code !== 'EACCES') throw error;
+}
+function matchesOwnerToken(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(ownerSessionToken, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function readSessionCookie(req) {
+  const header = String(req.headers.cookie || '');
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === 'adamantium_session') return part.slice(idx + 1).trim();
+  }
+  return '';
+}
+function hasOwnerSession(req) {
+  const auth = String(req.headers.authorization || '');
+  if (auth.startsWith('Bearer ') && matchesOwnerToken(auth.slice(7).trim())) return true;
+  if (matchesOwnerToken(String(req.headers['x-adamantium-session'] || '').trim())) return true;
+  if (matchesOwnerToken(readSessionCookie(req))) return true;
+  return false;
+}
 const db = new DatabaseSync(path.join(dataRoot, 'vault.sqlite'));
 const knowledge=new KnowledgeStore(path.join(dataRoot,'knowledge.sqlite'));
 const interpretations=new InterpretationStore(path.join(dataRoot,'interpretations.sqlite'));
@@ -373,6 +406,15 @@ const server=http.createServer(async(req,res)=>{
   try {
     const url=new URL(req.url,`http://${host}`);
     if(url.pathname===DOOR_BASE||url.pathname.startsWith(DOOR_BASE+'/'))if(await door.handle(req,res,url,{json,readBody}))return;
+    if(req.method==='GET'&&url.pathname==='/'&&url.searchParams.has('token')){
+      const candidate=String(url.searchParams.get('token')||'');
+      if(!matchesOwnerToken(candidate))return json(res,{error:'Invalid owner session token'},401);
+      res.writeHead(302,{'Location':'/','Set-Cookie':`adamantium_session=${ownerSessionToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,'Cache-Control':'no-store'});
+      return res.end();
+    }
+    if(url.pathname.startsWith('/api/')&&url.pathname!=='/api/status'&&!hasOwnerSession(req)){
+      return json(res,{error:'Owner session required. Open the Adamantium launch URL with your session token.'},401);
+    }
     if(!['GET','HEAD'].includes(req.method)&&!req.headers.origin)return json(res,{error:'A same-origin browser request is required'},403);
     if(url.pathname.startsWith('/api/workspace/')){
       const action=url.pathname.slice('/api/workspace/'.length);

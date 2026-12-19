@@ -52,4 +52,10 @@ try {
 if (-not $adamantiumHealth) { throw 'Adamantium did not start. Check server-error.log.' }
 if ($adamantiumHealth.schema -ne 'adamantium.status/v1') { throw "Another application or older Adamantium build is using port $adamantiumPort. Close that process before starting this build." }
 if ($adamantiumHealth.vaultId -ne $adamantiumVaultId) { throw 'The running Adamantium instance belongs to a different vault. Close that instance first. This launcher will not open another vault instead of yours.' }
-Start-Process $adamantiumUrl
+$adamantiumSessionFile = Join-Path $adamantiumData 'owner-session.token'
+if (Test-Path -LiteralPath $adamantiumSessionFile) {
+    $adamantiumSessionToken = (Get-Content -LiteralPath $adamantiumSessionFile -Raw).Trim()
+    Start-Process "$adamantiumUrl/?token=$([Uri]::EscapeDataString($adamantiumSessionToken))"
+} else {
+    Start-Process $adamantiumUrl
+}
