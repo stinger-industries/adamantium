@@ -153,7 +153,7 @@ test('code routes: scan a project, find a symbol, callers and callees with file:
 });
 
 test('customer model: answers from door evidence only, needs consent, no evidence means no model call, key never returned',async t=>{
- const d=await boot();t.after(d.stop);const owner=d.mint('tenant-acme-owner','owner').token,writer=d.mint('tenant-acme-model','write').token;
+ const d=await boot();t.after(d.stop);const owner=d.mint('tenant-acme-owner','owner').token,writer=d.mint('tenant-acme-model','write').token,asker=d.mint('tenant-acme-asker','decision').token;
  const seen=[];
  const stub=http.createServer(async(req,res)=>{const chunks=[];for await(const c of req)chunks.push(c);const body=chunks.length?JSON.parse(Buffer.concat(chunks)):null;seen.push({url:req.url,auth:req.headers.authorization,body});res.setHeader('Content-Type','application/json');
   if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'stub-1'}]}));
@@ -163,13 +163,14 @@ test('customer model: answers from door evidence only, needs consent, no evidenc
  const attached=await d.call(owner,'POST','/model/attach',{profile:{schema:'adamantium.ai/v1',name:'Acme model',model:'stub-1',endpoint,allowLocal:true},key:'sk-test-secret-123'});assert.equal(attached.status,200);assert.ok(!JSON.stringify(attached.json).includes('sk-test-secret-123'));
  assert.equal((await d.call(owner,'POST','/model/attach',{profile:{schema:'adamantium.ai/v1',name:'x',model:'m',endpoint,command:'rm'},key:''})).status,400,'cards with commands are refused');
  const models=(await d.call(writer,'GET','/models')).json.models;assert.equal(models.length,1);assert.ok(!JSON.stringify(models).includes('sk-test'));
- const id=attached.json.id,ask=body=>d.call(writer,'POST','/ask',{connectionId:id,...body});
+ const id=attached.json.id,ask=body=>d.call(asker,'POST','/ask',{connectionId:id,...body});
+ assert.equal((await d.call(writer,'POST','/ask',{connectionId:id,question:'Where is the doorneedle?',consent:true})).status,403,'a write token cannot ask: /ask needs owner or decision scope');
  const before=seen.length;assert.equal((await ask({question:'Where is the doorneedle?'})).status,400,'consent is required');assert.equal(seen.length,before,'no provider call without consent');
- const answered=await ask({question:'Where is the doorneedle?',consent:true});assert.equal(answered.status,200);assert.equal(answered.json.answer,'Doorneedle is in Alpha [1].');assert.equal(answered.json.actor,'tenant-acme-model');assert.equal(answered.json.evidence[0].path,'Notes/Alpha.md');assert.equal(answered.json.evidence[0].sha256,fingerprint(await fs.readFile(path.join(d.vault,'Notes','Alpha.md'),'utf8')));
+ const answered=await ask({question:'Where is the doorneedle?',consent:true});assert.equal(answered.status,200);assert.equal(answered.json.answer,'Doorneedle is in Alpha [1].');assert.equal(answered.json.actor,'tenant-acme-asker');assert.equal(answered.json.evidence[0].path,'Notes/Alpha.md');assert.equal(answered.json.evidence[0].sha256,fingerprint(await fs.readFile(path.join(d.vault,'Notes','Alpha.md'),'utf8')));
  const call=seen.at(-1);assert.equal(call.url,'/v1/chat/completions');assert.equal(call.auth,'Bearer sk-test-secret-123');assert.equal(call.body.tools,undefined,'the provider gets no tools');assert.match(call.body.messages[0].content,/ONLY from the numbered vault evidence/);assert.match(call.body.messages[1].content,/\[1\] Notes\/Alpha\.md/);assert.match(call.body.messages[1].content,/Doorneedle lives here/);assert.doesNotMatch(call.body.messages[1].content,/Missing note/,'only matching notes are sent');
  const count=seen.length;const none=await ask({question:'zzzqqq nothing matches this',consent:true});assert.equal(none.status,200);assert.equal(none.json.answer,null);assert.equal(seen.length,count,'no evidence: the model is not called');
- assert.equal((await d.call(writer,'POST','/ask',{connectionId:'nope',question:'q',consent:true})).status,400);
- const audit=(await d.call(writer,'GET','/receipts',undefined,{actor:'tenant-acme-model'})).json.receipts;assert.ok(audit.some(r=>r.kind==='evidence'));assert.ok(audit.some(r=>r.kind==='ask'&&r.provider==='Acme model'));
+ assert.equal((await d.call(asker,'POST','/ask',{connectionId:'nope',question:'q',consent:true})).status,400);
+ const audit=(await d.call(asker,'GET','/receipts',undefined,{actor:'tenant-acme-asker'})).json.receipts;assert.ok(audit.some(r=>r.kind==='evidence'));assert.ok(audit.some(r=>r.kind==='ask'&&r.provider==='Acme model'));
 });
 
 test('Assistant is a client of the same door: connector chat gathers its vault context through door evidence and leaves an assistant receipt',async t=>{
